@@ -8,7 +8,7 @@ import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContaine
 // google-apps-script.gs untuk cara membuat & men-deploy-nya.
 // Kosongkan ("") kalau belum ingin memakai Google Sheets.
 // ============================================================
-const SHEET_URL = "";
+const SHEET_URL = "https://script.google.com/macros/s/AKfycbyzAQlMFvFLHVmpN1c_BKYJ-4qsvwyVuAHzCGYzfEITJC9_R31n9Wk2veJSq4Juv8Nl/exec";
 
 const MONTHS_ID = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"];
 
