@@ -1,6 +1,14 @@
-import React, { useState, useEffect, useMemo, useRef } from "react";
-import { Pencil, Trash2, ChevronLeft, ChevronRight, X, Wallet, User, Users, Settings2, ArrowLeftRight, Cloud, CloudOff, RefreshCw, Check } from "lucide-react";
+import React, { useState, useEffect, useMemo } from "react";
+import { Pencil, Trash2, ChevronLeft, ChevronRight, X, Wallet, User, Users, Settings2, ArrowLeftRight, Cloud, CloudOff, RefreshCw } from "lucide-react";
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell } from "recharts";
+
+// ============================================================
+// GOOGLE SHEETS — tempel "Web app URL" hasil deploy Apps Script
+// Anda di antara tanda kutip di bawah ini. Lihat panduan di
+// google-apps-script.gs untuk cara membuat & men-deploy-nya.
+// Kosongkan ("") kalau belum ingin memakai Google Sheets.
+// ============================================================
+const SHEET_URL = "";
 
 const MONTHS_ID = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"];
 
@@ -85,29 +93,25 @@ export default function FinanceApp() {
   const [saving, setSaving] = useState(false);
 
   // ---------- Google Sheets sync ----------
-  const [sheetUrl, setSheetUrl] = useState("");
-  const [sheetInput, setSheetInput] = useState("");
-  const [sheetStatus, setSheetStatus] = useState("disconnected"); // disconnected | connecting | connected | syncing | error
+  // status: disconnected | connecting | connected | syncing | error
+  const [sheetStatus, setSheetStatus] = useState(SHEET_URL ? "connecting" : "disconnected");
   const [sheetError, setSheetError] = useState("");
   const [lastSynced, setLastSynced] = useState(null);
-  const [showSheetPanel, setShowSheetPanel] = useState(false);
-  const sheetUrlRef = useRef("");
 
   useEffect(() => {
     (async () => {
       let loadedAccounts = DEFAULT_ACCOUNTS;
       let loadedCategories = DEFAULT_CATEGORIES;
-      let loadedSheetUrl = "";
+      let loadedTransactions = [];
       try {
-        const [tx, acc, cat, sUrl] = await Promise.allSettled([
+        const [tx, acc, cat] = await Promise.allSettled([
           storageGet("transactions", false),
           storageGet("accounts", false),
           storageGet("categories", false),
-          storageGet("sheetUrl", false),
         ]);
         if (tx.status === "fulfilled" && tx.value) {
-          const parsed = JSON.parse(tx.value.value);
-          setTransactions(parsed.map((t) => ({ ...t, scope: t.scope || "pribadi" })));
+          loadedTransactions = JSON.parse(tx.value.value).map((t) => ({ ...t, scope: t.scope || "pribadi" }));
+          setTransactions(loadedTransactions);
         }
         if (acc.status === "fulfilled" && acc.value) {
           const parsed = JSON.parse(acc.value.value);
@@ -131,9 +135,6 @@ export default function FinanceApp() {
           };
           setCategories(loadedCategories);
         }
-        if (sUrl.status === "fulfilled" && sUrl.value) {
-          loadedSheetUrl = sUrl.value.value;
-        }
         setForm(emptyForm("pribadi", loadedCategories, loadedAccounts));
       } catch (e) {
         // belum ada data, pakai default
@@ -141,16 +142,14 @@ export default function FinanceApp() {
         setLoading(false);
       }
 
-      if (loadedSheetUrl) {
-        setSheetUrl(loadedSheetUrl);
-        setSheetInput(loadedSheetUrl);
-        sheetUrlRef.current = loadedSheetUrl;
+      if (SHEET_URL) {
         setSheetStatus("connecting");
         try {
-          const remote = await fetchFromSheet(loadedSheetUrl);
-          if (remote.transactions.length === 0 && remote.__emptyAccounts && remote.__emptyCategories) {
-            // sheet kosong (baru dipasang) -> kirim data lokal yang sudah ada ke sheet
-            await pushToSheet(loadedSheetUrl, transactionsRefSafe(), loadedAccounts, loadedCategories);
+          const remote = await fetchFromSheet(SHEET_URL);
+          const remoteEmpty = remote.transactions.length === 0 && remote.__emptyAccounts && remote.__emptyCategories;
+          if (remoteEmpty && loadedTransactions.length > 0) {
+            // sheet masih kosong (baru dipasang) -> kirim data lokal yang sudah ada ke sheet
+            await pushToSheet(SHEET_URL, loadedTransactions, loadedAccounts, loadedCategories);
           } else {
             hydrateFromRemote(remote, loadedAccounts, loadedCategories);
           }
@@ -164,11 +163,6 @@ export default function FinanceApp() {
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  // helper: ambil transactions terbaru tanpa masalah closure saat startup
-  function transactionsRefSafe() {
-    return transactions;
-  }
 
   function hydrateFromRemote(remote, fallbackAccounts, fallbackCategories) {
     setTransactions(remote.transactions);
@@ -224,40 +218,19 @@ export default function FinanceApp() {
     }
   }
 
-  async function connectSheet() {
-    const url = sheetInput.trim();
-    if (!url) return;
-    setSheetError("");
+  // Klik ikon status di header untuk mencoba sinkron ulang secara manual (mis. setelah sempat offline)
+  async function retrySync() {
+    if (!SHEET_URL) return;
     setSheetStatus("connecting");
+    setSheetError("");
     try {
-      const remote = await fetchFromSheet(url);
-      const isEmpty = remote.transactions.length === 0 && remote.__emptyAccounts && remote.__emptyCategories;
-      if (isEmpty && (transactions.length > 0 || accounts !== DEFAULT_ACCOUNTS)) {
-        await pushToSheet(url, transactions, accounts, categories);
-      } else {
-        hydrateFromRemote(remote, accounts, categories);
-      }
-      setSheetUrl(url);
-      sheetUrlRef.current = url;
-      await storageSet("sheetUrl", url, false);
+      const remote = await fetchFromSheet(SHEET_URL);
+      hydrateFromRemote(remote, accounts, categories);
       setSheetStatus("connected");
       setLastSynced(new Date());
     } catch (e) {
       setSheetStatus("error");
-      setSheetError("URL tidak valid atau belum di-deploy sebagai Web App dengan akses \"Anyone\". Periksa kembali langkah deploy-nya.");
-    }
-  }
-
-  async function disconnectSheet() {
-    setSheetUrl("");
-    setSheetInput("");
-    sheetUrlRef.current = "";
-    setSheetStatus("disconnected");
-    setSheetError("");
-    try {
-      await storageSet("sheetUrl", "", false);
-    } catch (e) {
-      /* noop */
+      setSheetError("Gagal menyambung ke Google Sheets. Data tetap tersimpan lokal.");
     }
   }
 
@@ -268,7 +241,7 @@ export default function FinanceApp() {
     } catch (e) {
       setError("Gagal menyimpan data. Coba lagi.");
     }
-    if (sheetUrlRef.current) pushToSheet(sheetUrlRef.current, next, accounts, categories);
+    if (SHEET_URL) pushToSheet(SHEET_URL, next, accounts, categories);
   }
 
   async function persistAccounts(next) {
@@ -278,7 +251,7 @@ export default function FinanceApp() {
     } catch (e) {
       setError("Gagal menyimpan daftar akun.");
     }
-    if (sheetUrlRef.current) pushToSheet(sheetUrlRef.current, transactions, next, categories);
+    if (SHEET_URL) pushToSheet(SHEET_URL, transactions, next, categories);
   }
 
   async function persistCategories(next) {
@@ -288,7 +261,7 @@ export default function FinanceApp() {
     } catch (e) {
       setError("Gagal menyimpan daftar kategori.");
     }
-    if (sheetUrlRef.current) pushToSheet(sheetUrlRef.current, transactions, accounts, next);
+    if (SHEET_URL) pushToSheet(SHEET_URL, transactions, accounts, next);
   }
 
   function switchScope(scope) {
@@ -594,6 +567,32 @@ export default function FinanceApp() {
         .fin-scrollbar::-webkit-scrollbar-thumb { background: #D8CDB4; border-radius: 4px; }
         @media (max-width: 860px) {
           .fin-grid { grid-template-columns: 1fr !important; }
+          .fin-slip { position: static !important; }
+        }
+        @media (max-width: 640px) {
+          .fin-header-inner { flex-direction: column; align-items: flex-start !important; }
+          .fin-header-actions { width: 100%; justify-content: space-between !important; }
+          .fin-scope-tabs { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+          .fin-scope-tabs::-webkit-scrollbar { display: none; }
+          .fin-scope-tab-btn { white-space: nowrap; flex-shrink: 0; }
+          main.fin-grid { padding-left: 14px !important; padding-right: 14px !important; }
+        }
+        @media (max-width: 520px) {
+          .fin-summary-row { grid-template-columns: 1fr 1fr !important; }
+          .fin-summary-row > div:last-child { grid-column: 1 / -1; }
+          .fin-toggle-row { flex-wrap: wrap; }
+          .fin-toggle-row > button { flex-basis: calc(50% - 3px); flex-grow: 0; }
+          .fin-transfer-row { flex-direction: column; align-items: stretch !important; gap: 6px !important; }
+          .fin-transfer-arrow { transform: rotate(90deg); margin: 0 auto; }
+          .fin-tx-row { flex-wrap: wrap; row-gap: 8px; }
+          .fin-tx-main { min-width: 100% !important; }
+          .fin-tx-side { width: 100%; justify-content: space-between !important; }
+          .fin-sheet-row { flex-direction: column; align-items: stretch !important; }
+          .fin-sheet-row button { width: 100%; padding: 9px !important; }
+        }
+        @media (max-width: 400px) {
+          .fin-stamp { width: 84px !important; height: 84px !important; }
+          .fin-header-title { font-size: 17px !important; }
         }
         .fin-spin { animation: fin-spin-kf 1s linear infinite; }
         @keyframes fin-spin-kf { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
@@ -601,40 +600,37 @@ export default function FinanceApp() {
 
       {/* Header */}
       <header style={styles.header}>
-        <div style={styles.headerInner}>
+        <div style={styles.headerInner} className="fin-header-inner">
           <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
             <div style={styles.headerIcon}>
               <Wallet size={20} color="#F6F1E4" />
             </div>
             <div>
-              <div style={styles.headerTitle}>Buku Kas Digital</div>
+              <div style={styles.headerTitle} className="fin-header-title">Buku Kas Digital</div>
               <div style={styles.headerSubtitle}>Catatan pemasukan &amp; pengeluaran harian</div>
             </div>
           </div>
-          <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
-            <button
-              type="button"
-              onClick={() => {
-                setShowSheetPanel((v) => !v);
-                setSheetInput(sheetUrl);
-              }}
-              style={styles.sheetStatusBtn}
-              title="Sambungan Google Sheets"
-            >
-              {sheetStatus === "connected" && <Cloud size={14} color="#8FD1A8" />}
-              {sheetStatus === "syncing" && <RefreshCw size={14} color="#E9C77E" className="fin-spin" />}
-              {sheetStatus === "connecting" && <RefreshCw size={14} color="#E9C77E" className="fin-spin" />}
-              {sheetStatus === "error" && <CloudOff size={14} color="#E29486" />}
-              {sheetStatus === "disconnected" && <CloudOff size={14} color="#8FA79E" />}
-              <span style={{ fontSize: 11.5 }}>
-                {sheetStatus === "connected" && "Sheets tersambung"}
-                {sheetStatus === "syncing" && "Menyinkron..."}
-                {sheetStatus === "connecting" && "Menyambung..."}
-                {sheetStatus === "error" && "Sinkron gagal"}
-                {sheetStatus === "disconnected" && "Sheets belum tersambung"}
-              </span>
-            </button>
-            <div style={{ ...styles.stamp, borderColor: `${scopeAccent}A6` }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 14 }} className="fin-header-actions">
+            {SHEET_URL && (
+              <button
+                type="button"
+                onClick={retrySync}
+                style={styles.sheetStatusBtn}
+                title="Klik untuk mencoba sinkron ulang"
+              >
+                {sheetStatus === "connected" && <Cloud size={14} color="#8FD1A8" />}
+                {sheetStatus === "syncing" && <RefreshCw size={14} color="#E9C77E" className="fin-spin" />}
+                {sheetStatus === "connecting" && <RefreshCw size={14} color="#E9C77E" className="fin-spin" />}
+                {sheetStatus === "error" && <CloudOff size={14} color="#E29486" />}
+                <span style={{ fontSize: 11.5 }}>
+                  {sheetStatus === "connected" && "Sheets tersambung"}
+                  {sheetStatus === "syncing" && "Menyinkron..."}
+                  {sheetStatus === "connecting" && "Menyambung..."}
+                  {sheetStatus === "error" && "Sinkron gagal, klik untuk coba lagi"}
+                </span>
+              </button>
+            )}
+            <div style={{ ...styles.stamp, borderColor: `${scopeAccent}A6` }} className="fin-stamp">
               <div style={{ ...styles.stampInner, color: scopeAccent === "#B98D3E" ? "#E9C77E" : "#AFCBE8" }}>
                 <div style={{ fontSize: 8.5, letterSpacing: "0.1em", opacity: 0.9 }}>SALDO {SCOPE_META[activeScope].shortLabel.toUpperCase()}</div>
                 <div style={{ fontFamily: "'IBM Plex Mono', monospace", fontWeight: 600, fontSize: 14 }}>
@@ -645,53 +641,14 @@ export default function FinanceApp() {
           </div>
         </div>
 
-        {showSheetPanel && (
-          <div style={styles.sheetPanelWrap}>
-            <div style={styles.sheetPanel}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12 }}>
-                <div>
-                  <div style={{ fontWeight: 600, fontSize: 13.5, color: "#1B3830", marginBottom: 3 }}>Sambungan Google Sheets</div>
-                  <div style={{ fontSize: 12, color: "#6B5F4C", lineHeight: 1.5 }}>
-                    Tempel "Web app URL" dari Google Apps Script Anda (lihat panduan yang saya berikan). Setelah tersambung, semua transaksi otomatis tersimpan sebagai baris di spreadsheet.
-                  </div>
-                </div>
-                <button type="button" onClick={() => setShowSheetPanel(false)} style={styles.iconBtnGhost}>
-                  <X size={15} />
-                </button>
-              </div>
-              <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
-                <input
-                  placeholder="https://script.google.com/macros/s/xxxxx/exec"
-                  value={sheetInput}
-                  onChange={(e) => setSheetInput(e.target.value)}
-                  style={{ ...styles.input, flex: 1, background: "#fff" }}
-                />
-                <button type="button" onClick={connectSheet} style={styles.smallBtn} disabled={sheetStatus === "connecting"}>
-                  {sheetStatus === "connecting" ? "..." : sheetUrl ? "Perbarui" : "Sambungkan"}
-                </button>
-                {sheetUrl && (
-                  <button type="button" onClick={disconnectSheet} style={{ ...styles.smallBtn, background: "transparent", color: "#B3897A", borderColor: "#E0B9AC" }}>
-                    Putuskan
-                  </button>
-                )}
-              </div>
-              {sheetError && <div style={{ ...styles.errorText, marginTop: 10 }}>{sheetError}</div>}
-              {sheetStatus === "connected" && (
-                <div style={{ display: "flex", alignItems: "center", gap: 5, marginTop: 10, fontSize: 11.5, color: "#3F7A5C" }}>
-                  <Check size={13} /> Tersambung{lastSynced ? ` • terakhir sinkron ${lastSynced.toLocaleTimeString("id-ID")}` : ""}
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-
         {/* Scope tabs */}
         <div style={styles.scopeTabsWrap}>
-          <div style={styles.scopeTabs}>
+          <div style={styles.scopeTabs} className="fin-scope-tabs">
             {Object.keys(SCOPE_META).map((key) => (
               <button
                 key={key}
                 onClick={() => switchScope(key)}
+                className="fin-scope-tab-btn"
                 style={{
                   ...styles.scopeTabBtn,
                   ...(activeScope === key ? styles.scopeTabActive : {}),
@@ -707,7 +664,7 @@ export default function FinanceApp() {
 
       <main style={styles.main} className="fin-grid">
         {/* Left: Slip transaksi */}
-        <section style={styles.slip}>
+        <section style={styles.slip} className="fin-slip">
           <div style={styles.slipPerforation} />
           <div style={{ padding: "22px 22px 24px" }}>
             <div style={styles.slipHeaderRow}>
@@ -724,7 +681,7 @@ export default function FinanceApp() {
 
             <form onSubmit={handleSubmit}>
               {/* Jenis */}
-              <div style={styles.toggleRow}>
+              <div style={styles.toggleRow} className="fin-toggle-row">
                 <button
                   type="button"
                   onClick={() => handleTypeChange("pemasukan")}
@@ -876,7 +833,7 @@ export default function FinanceApp() {
               </div>
 
               {form.type === "transfer" ? (
-                <div style={styles.transferRow}>
+                <div style={styles.transferRow} className="fin-transfer-row">
                   <select
                     value={form.fromAccount}
                     onChange={(e) => setForm((f) => ({ ...f, fromAccount: e.target.value }))}
@@ -888,7 +845,7 @@ export default function FinanceApp() {
                       </option>
                     ))}
                   </select>
-                  <ArrowLeftRight size={15} color="#8A7B60" style={{ flexShrink: 0 }} />
+                  <ArrowLeftRight size={15} color="#8A7B60" style={{ flexShrink: 0 }} className="fin-transfer-arrow" />
                   <select
                     value={form.toAccount}
                     onChange={(e) => setForm((f) => ({ ...f, toAccount: e.target.value }))}
@@ -978,7 +935,7 @@ export default function FinanceApp() {
           </div>
 
           {/* Summary cards */}
-          <div style={styles.summaryRow}>
+          <div style={styles.summaryRow} className="fin-summary-row">
             <div style={{ ...styles.summaryCard, borderTop: "3px solid #3F7A5C" }}>
               <div style={styles.summaryLabel}>Pemasukan</div>
               <div style={{ ...styles.summaryValue, color: "#2C5A42" }}>{rupiah(monthIncome)}</div>
@@ -1009,7 +966,7 @@ export default function FinanceApp() {
 
           {/* Chart */}
           <div style={styles.panel}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10, flexWrap: "wrap", gap: 8 }}>
               <h3 style={styles.panelTitle}>Rincian per Kategori</h3>
               <div style={styles.chartTabs}>
                 <button
@@ -1068,42 +1025,46 @@ export default function FinanceApp() {
             ) : (
               <div>
                 {sortedMonthTx.map((t) => (
-                  <div key={t.id} style={styles.txRow}>
-                    <div style={styles.txDate}>
-                      {new Date(t.date + "T00:00:00").toLocaleDateString("id-ID", { day: "2-digit", month: "short" })}
+                  <div key={t.id} style={styles.txRow} className="fin-tx-row">
+                    <div style={{ display: "flex", alignItems: "center", gap: 12, flex: 1, minWidth: 0 }} className="fin-tx-main">
+                      <div style={styles.txDate}>
+                        {new Date(t.date + "T00:00:00").toLocaleDateString("id-ID", { day: "2-digit", month: "short" })}
+                      </div>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        {t.type === "transfer" ? (
+                          <div style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 500, fontSize: 13.5, color: "#2B2320" }}>
+                            <ArrowLeftRight size={12} color="#4E7FB0" />
+                            {t.fromAccount} → {t.toAccount}
+                          </div>
+                        ) : (
+                          <div style={{ fontWeight: 500, fontSize: 13.5, color: "#2B2320" }}>{t.category}</div>
+                        )}
+                        {t.detail && (
+                          <div style={{ fontSize: 12.5, color: "#7A6E5A", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                            {t.detail}
+                          </div>
+                        )}
+                      </div>
                     </div>
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      {t.type === "transfer" ? (
-                        <div style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 500, fontSize: 13.5, color: "#2B2320" }}>
-                          <ArrowLeftRight size={12} color="#4E7FB0" />
-                          {t.fromAccount} → {t.toAccount}
-                        </div>
-                      ) : (
-                        <div style={{ fontWeight: 500, fontSize: 13.5, color: "#2B2320" }}>{t.category}</div>
-                      )}
-                      {t.detail && (
-                        <div style={{ fontSize: 12.5, color: "#7A6E5A", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                          {t.detail}
-                        </div>
-                      )}
-                    </div>
-                    {t.type !== "transfer" && <div style={styles.txAccount}>{t.account}</div>}
-                    <div
-                      style={{
-                        ...styles.txAmount,
-                        color: t.type === "pemasukan" ? "#2C5A42" : t.type === "pengeluaran" ? "#9A3B2F" : "#4E7FB0",
-                      }}
-                    >
-                      {t.type === "pemasukan" ? "+ " : t.type === "pengeluaran" ? "− " : ""}
-                      {rupiah(t.amount)}
-                    </div>
-                    <div style={{ display: "flex", gap: 4 }}>
-                      <button onClick={() => handleEdit(t)} style={styles.iconBtnGhost} aria-label="Ubah">
-                        <Pencil size={14} />
-                      </button>
-                      <button onClick={() => handleDelete(t.id)} style={styles.iconBtnGhost} aria-label="Hapus">
-                        <Trash2 size={14} />
-                      </button>
+                    <div style={{ display: "flex", alignItems: "center", gap: 10, flexShrink: 0 }} className="fin-tx-side">
+                      {t.type !== "transfer" && <div style={styles.txAccount}>{t.account}</div>}
+                      <div
+                        style={{
+                          ...styles.txAmount,
+                          color: t.type === "pemasukan" ? "#2C5A42" : t.type === "pengeluaran" ? "#9A3B2F" : "#4E7FB0",
+                        }}
+                      >
+                        {t.type === "pemasukan" ? "+ " : t.type === "pengeluaran" ? "− " : ""}
+                        {rupiah(t.amount)}
+                      </div>
+                      <div style={{ display: "flex", gap: 4 }}>
+                        <button onClick={() => handleEdit(t)} style={styles.iconBtnGhost} aria-label="Ubah">
+                          <Pencil size={14} />
+                        </button>
+                        <button onClick={() => handleDelete(t.id)} style={styles.iconBtnGhost} aria-label="Hapus">
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
                     </div>
                   </div>
                 ))}
@@ -1552,6 +1513,7 @@ const styles = {
   txRow: {
     display: "flex",
     alignItems: "center",
+    justifyContent: "space-between",
     gap: 12,
     padding: "10px 0",
     borderBottom: "1px solid #EFE7D2",
